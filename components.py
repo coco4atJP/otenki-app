@@ -387,7 +387,7 @@ def details_grid(p: Palette, fc: jma.Forecast) -> ft.Container:
     reliabilities = {"A": "高い", "B": "やや高い", "C": "低い"}
     rel_value = ""
     rel_label = "信頼度"
-    for offset, day in enumerate(fc.days[1:3], start=1):
+    for offset, day in enumerate(fc.forecast_days[:2], start=1):
         if day.reliability in reliabilities:
             rel_value = f"{day.reliability}（{reliabilities[day.reliability]}）"
             rel_label = ("明日" if offset == 1 else "明後日") + "の信頼度"

@@ -140,11 +140,11 @@ class Forecast:
     report_datetime: datetime   # 発表時刻
     today_text: str             # 今日の天気（テロップ）
     tomorrow_text: str          # 明日の天気
-    weather_code: str           # 今日のコード（週間ブロックの先頭）
+    weather_code: str           # 今日のコード（短期ブロックの先頭）
     wind: str | None
     wave: str | None
     pops: list[PopSlot]
-    days: list[DayForecast]     # index 0 = 今日
+    days: list[DayForecast]     # 週間ブロック（通常は明日から）
     point_name: str             # 気温の観測地点名
     today_temp_min: int | None
     today_temp_max: int | None
@@ -160,12 +160,18 @@ class Forecast:
 
     @property
     def today(self) -> DayForecast | None:
-        return self.days[0] if self.days else None
+        report_date = self.report_datetime.date()
+        return next((d for d in self.days if d.date.date() == report_date), None)
 
     @property
     def forecast_days(self) -> list[DayForecast]:
-        """Days after today, capped at six for the card rail."""
-        return self.days[1:7]
+        """Days after the report date, capped at six for the card rail.
+
+        The weekly block starts tomorrow, so align on dates rather than
+        assuming index 0 is today (which dropped tomorrow entirely).
+        """
+        report_date = self.report_datetime.date()
+        return [d for d in self.days if d.date.date() > report_date][:6]
 
 
 def _dt(value: str | None) -> datetime | None:
@@ -242,8 +248,17 @@ def fetch_forecast(
 
     if not isinstance(payload, list) or len(payload) < 2:
         raise JmaError("天気予報のデータ構造が想定と異なります")
+    return parse_forecast(payload, office, tree_children)
 
+
+def parse_forecast(payload: list, office: Office, tree_children: list[str]) -> Forecast:
     short, weekly = payload[0], payload[1]
+    report_datetime = (
+        _dt(short.get("reportDatetime"))
+        or _dt(weekly.get("reportDatetime"))
+        or datetime.now()
+    )
+    report_date = report_datetime.date()
 
     # -- short-term block -------------------------------------------------
     s_ts = short.get("timeSeries", [])
@@ -317,33 +332,52 @@ def fetch_forecast(
             if i < len(tmax_arr):
                 day.temp_max = _int(tmax_arr[i])
 
-    # Fallback for "today": weekly temps can be blank on evening reports, in
-    # which case the short-term temperature series carries the usable values.
-    short_temps: list[int] = []
+    # Short-term temps are (date, hour) aligned: the 00:00 entry is that
+    # date's minimum, the 09:00 entry its maximum. On a 17:00 report both
+    # entries are tomorrow's, so never relabel them as today's. They do
+    # fill the weekly block's blank first day (tomorrow).
     for ts in s_ts:
         if "temps" not in json_first_keys(ts):
             continue
         area_t = ts["areas"][0] if ts.get("areas") else {}
-        short_temps = [v for v in (_int(x) for x in area_t.get("temps", [])) if v is not None]
-        if short_temps:
-            break
+        for when_raw, value_raw in zip(ts.get("timeDefines", []), area_t.get("temps", [])):
+            when, value = _dt(when_raw), _int(value_raw)
+            if when is None or value is None:
+                continue
+            for day in days:
+                if day.date.date() != when.date():
+                    continue
+                if when.hour == 0 and day.temp_min is None:
+                    day.temp_min = value
+                elif when.hour == 9 and day.temp_max is None:
+                    day.temp_max = value
+        break
 
-    today_min = days[0].temp_min if days else None
-    today_max = days[0].temp_max if days else None
+    today_entry = next((d for d in days if d.date.date() == report_date), None)
+    today_min = today_entry.temp_min if today_entry else None
+    today_max = today_entry.temp_max if today_entry else None
     if today_min is None or today_max is None:
-        if short_temps:
-            candidate_min = min(short_temps)
-            candidate_max = max(short_temps)
-            today_min = today_min if today_min is not None else candidate_min
-            today_max = today_max if today_max is not None else candidate_max
+        for ts in s_ts:
+            if "temps" not in json_first_keys(ts):
+                continue
+            area_t = ts["areas"][0] if ts.get("areas") else {}
+            for when_raw, value_raw in zip(ts.get("timeDefines", []), area_t.get("temps", [])):
+                when, value = _dt(when_raw), _int(value_raw)
+                if when is None or value is None or when.date() != report_date:
+                    continue
+                if when.hour == 0 and today_min is None:
+                    today_min = value
+                elif when.hour == 9 and today_max is None:
+                    today_max = value
+            break
 
     return Forecast(
         office=office,
         published_by=weekly.get("publishingOffice") or short.get("publishingOffice") or "",
-        report_datetime=(_dt(short.get("reportDatetime")) or _dt(weekly.get("reportDatetime")) or datetime.now()),
+        report_datetime=report_datetime,
         today_text=today_text,
         tomorrow_text=tomorrow_text,
-        weather_code=(days[0].code if days else ""),
+        weather_code=(area_wx.get("weatherCodes", [""])[0] or ""),
         wind=wind,
         wave=wave,
         pops=pops,

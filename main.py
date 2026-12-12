@@ -275,6 +275,7 @@ class App:
     # ------------------------------------------------------------------
 
     def _bootstrap(self) -> None:
+        self.generation += 1
         self._set_main([loading_card(self.pal, "地域リストを取得しています")])
         self.page.run_thread(self._load_tree)
 
@@ -298,6 +299,7 @@ class App:
             return
         center, office = found
         self.selected_code = code
+        self.generation += 1
         self._update_topbar()
         self._highlight_sidebar()
         if self.dropdown.options:
